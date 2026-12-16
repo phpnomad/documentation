@@ -114,6 +114,10 @@ Event::broadcast(new Ready());
 These integrations allow the application to interface with the platform without embedding platform-specific details
 directly into the shared logic.
 
+A runtime can be a platform too. The `phpnomad/frankenphp-integration` package is the platform layer for FrankenPHP
+worker mode, where one PHP process serves many requests. See
+[Running PHPNomad in FrankenPHP Worker Mode](/core-concepts/runtime/frankenphp-worker-mode).
+
 ## Challenges and Best Practices
 
 One common pitfall in platform-specific integrations is allowing platform logic to creep into shared initializers. For

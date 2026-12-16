@@ -56,6 +56,10 @@ final class HelloController implements Controller
 }
 ```
 
+The container builds each controller once and keeps it. Injecting `Response` in the constructor stays safe when the app
+runs in FrankenPHP worker mode, where one process serves many requests. The platform integration binds a pass-through
+`Response` that always answers for the request in progress. See [Running PHPNomad in FrankenPHP Worker Mode](/core-concepts/runtime/frankenphp-worker-mode).
+
 ## Registering Controllers via an Initializer
 
 Your initializer simply **implements `HasControllers`** and returns the controllers to load.

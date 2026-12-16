@@ -221,3 +221,7 @@ final class GetUser implements Controller, HasMiddleware
     }
 }
 ```
+
+Middleware gets the request as an argument on every call, so it has no reason to keep request data in a property. The
+controller's injected `Response` is safe in FrankenPHP worker mode too, because the platform integration binds a
+pass-through `Response` that always answers for the request in progress. See [Running PHPNomad in FrankenPHP Worker Mode](/core-concepts/runtime/frankenphp-worker-mode).
