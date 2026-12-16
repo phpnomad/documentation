@@ -50,13 +50,13 @@ repository to the `repositories` list in your service's `composer.json`, and the
         }
     ],
     "require": {
-        "phpnomad/frankenphp-integration": "^1.0.1"
+        "phpnomad/frankenphp-integration": "^1.1"
     }
 }
 ```
 
 Run `composer update phpnomad/frankenphp-integration` to install it. Version 1.0.1 is the first version that this page
-describes. After the package is on Packagist, remove the `repositories` entry and run `composer require
+describes. The age limit and the stop check below need version 1.1.0. After the package is on Packagist, remove the `repositories` entry and run `composer require
 phpnomad/frankenphp-integration`.
 
 Update the packages that reset their own state at the same time, so that their connections and clients are ready for
@@ -414,21 +414,48 @@ mode applies only to HTTP requests.
 
 The package repository has the full [example files](https://github.com/phpnomad/frankenphp-integration/tree/main/examples).
 
-## Restart after a set number of requests
+## Restart after a set number of requests or seconds
 
 A worker stops after it serves `MAX_REQUESTS` requests, and FrankenPHP starts a fresh worker in its place. This limits
 slow memory growth. The runner reads `MAX_REQUESTS` from the server variables, which the Caddyfile `env` line sets, or
 from the process environment. The default is 500. Set `0` for no limit.
 
-To set the value in code, pass a `WorkerSettings` object as the second argument to `WorkerRunner`:
+A worker can also stop when it gets old. Set `WORKER_MAX_AGE` to a number of seconds. After each request, the runner
+compares the worker's age with the limit and stops once the age reaches it. The default is `0`, which means no age
+limit. Set it when the app reads config or secrets at boot and must pick up a change, such as a rotated signing secret.
+A worker keeps what it read at boot, so without an age limit it keeps the old value until it reaches `MAX_REQUESTS`.
+
+The runner never interrupts a request, so an idle worker cannot stop on its own. A worker that passes its age limit
+while idle serves one more request with the old values and then stops. When both limits are set, the first one a
+worker reaches ends it.
+
+To set the values in code, pass a `WorkerSettings` object as the second argument to `WorkerRunner`. The first number
+is the request limit and the second is the age limit in seconds:
 
 ```php
 use PHPNomad\FrankenPhp\Integration\WorkerSettings;
 
-(new WorkerRunner($container, new WorkerSettings(1000)))->run($handler);
+(new WorkerRunner($container, new WorkerSettings(1000, 300)))->run($handler);
 ```
 
-Set the thread count and the request limit from the service's measured memory. Each worker thread boots its own copy
+For a signal of your own, such as a config file that changed on disk, pass a `callable(): bool` as the third
+argument. The runner calls it after each request and stops the worker when it returns `true`. Keep the check cheap,
+because it runs once per request. If it throws, the runner logs the error and keeps the worker running.
+
+```php
+$configFile = '/app/config/fleet.json';
+$bootTime = filemtime($configFile);
+
+$settings = new WorkerSettings(500, 300, function () use ($configFile, $bootTime): bool {
+    clearstatcache(true, $configFile);
+
+    return filemtime($configFile) !== $bootTime;
+});
+
+(new WorkerRunner($container, $settings))->run($handler);
+```
+
+Set the thread count and the limits from the service's measured memory. Each worker thread boots its own copy
 of the app, and each restart costs one full boot.
 
 ## Classic mode, php-fpm and WordPress
