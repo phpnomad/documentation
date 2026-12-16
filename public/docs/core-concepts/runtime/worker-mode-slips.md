@@ -5,7 +5,7 @@ that a request leaves behind survives long enough to hurt the next one. In
 [FrankenPHP worker mode](/core-concepts/runtime/frankenphp-worker-mode) the process serves many requests, and every one
 of those mistakes turns into a leak, a stale value or a dead worker.
 
-When eleven services moved to worker mode, each kind below turned up in more than one of them. This page shows each kind
+When eleven services moved to worker mode, each kind below turned up in at least one of them, and most in several. This page shows each kind
 with a short bad and good example, and names the PHPStan rule in `phpnomad/phpstan-rules` that catches it. The rules
 for the first eight kinds are on by default. The last three kinds have no rule, so check them in review.
 
