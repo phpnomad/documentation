@@ -143,7 +143,9 @@ Before you start, make sure that your app boots in a single file that ends by se
 A REST strategy that builds its own Request with `fromGlobals()` during dispatch creates a second Request object. Any
 middleware that sets a user or a parameter on that object does not reach classes that inject `Request`. Resolve the
 `PHPNomad\Http\Interfaces\Request` binding from the container instead. Keep a fallback that builds from globals when no
-binding exists, so the strategy still works in apps that do not load the integration.
+binding exists, so the strategy still works in apps that do not load the integration. The
+`phpnomad.runtime.requestFromGlobals` PHPStan rule reports that fallback, so add an ignore on that line with this
+reason.
 
 The same rule applies to the `Response`. PHPNomad's loader builds the REST strategy while it boots, when it registers an
 initializer's controllers. That happens before `FrankenPhpInitializer` loads. A strategy that takes `Response` in its
@@ -254,13 +256,17 @@ always see it.
    interface extends PHPNomad's `Request` or `Response`.
 3. **No class may inject your concrete Request or Response class.** The container builds one instance of the concrete
    class and gives it to every class that asks, across all requests. Type the dependency against the interface. The
-   runner cannot detect this.
+   runner cannot detect this, but the `phpnomad.runtime.concreteHttpMessage` PHPStan rule can.
 4. **Nothing built at boot may keep the Request or Response from its constructor.** An object that the container builds
    before `FrankenPhpInitializer` loads keeps your app's own Response for the life of the worker. A REST strategy is the
    common case, and a middleware is another. See
    [REST strategies take the current request from the container](#rest-strategies-take-the-current-request-from-the-container).
    Resolve the objects from the container when you dispatch, or take them as method arguments. The runner cannot detect
-   this, because a PHPNomad container has no public way to list the objects it has built.
+   this, because a PHPNomad container has no public way to list the objects it has built. The
+   `phpnomad.runtime.capturedHttpMessage` PHPStan rule reports it.
+
+[Slips That Worker Mode Exposes](/core-concepts/runtime/worker-mode-slips) lists the other mistakes a worker exposes and
+the PHPStan rules that catch them.
 
 ## Your app's Request and Response
 

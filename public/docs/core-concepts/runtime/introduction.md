@@ -28,5 +28,8 @@ the next request starts. Three things keep that from happening:
   [Static and Global State](/core-concepts/runtime/static-and-global-state) explains the rule and the PHPStan rules that
   enforce it.
 
+[Slips That Worker Mode Exposes](/core-concepts/runtime/worker-mode-slips) lists the mistakes that break these points,
+with the PHPStan rule that catches each one.
+
 An app that follows these three points runs the same way in every runtime. In a runtime that starts each request in a
 fresh process, nothing calls `reset()`, so the contracts cost nothing there.

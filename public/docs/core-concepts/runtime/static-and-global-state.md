@@ -61,6 +61,12 @@ The mutable static property rule looks at the whole code base. It reports the pr
 the first write it found, even when that write is in a different class. A property declared in a trait is checked for
 each class that uses the trait.
 
+Version 2.3 adds six rules for the mistakes that a worker exposes: instance state on a service without `CanReset`,
+`exit`, a Request built inside dispatch, a Request or Response kept from a constructor, a concrete Request or Response
+type, and process lifecycle functions. [Slips That Worker Mode Exposes](/core-concepts/runtime/worker-mode-slips) shows
+each one with the rule that catches it. Each new rule has its own `check` setting, and the package README lists every
+setting.
+
 ### Install the rules
 
 1. Add the package as a development dependency:
@@ -179,3 +185,7 @@ parameters:
 
 A list that you set replaces the default list, so repeat the defaults you still want. An exempt class skips all of the
 runtime-state rules and the `global` keyword rule.
+
+The namespace patterns match a segment anywhere in the namespace. A domain module named `Platform`, such as
+`App\Platform\Service\Storage`, counts as platform code, so the rules skip it. Narrow `platformNamespaces` to your real
+platform namespaces when that happens.
