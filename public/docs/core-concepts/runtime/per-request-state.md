@@ -53,8 +53,9 @@ the same. Any class can then ask for `Resetter` without knowing which container 
 ## Who calls reset()
 
 The platform integration calls it, not your app. In FrankenPHP worker mode, `WorkerRunner` fires the package's own
-`RequestStarted` event at the start of each request, and the package's listener calls `Resetter::reset()`. Every
-resettable object is clear before your handler runs.
+`RequestStarted` event at the start of each request, and the package's listener calls `Resetter::reset()`. The reset
+runs first, before the runner builds the new Request and Response. A request factory therefore never reads the previous
+request's state from a resettable object. Every resettable object is clear before your handler runs.
 
 Runtimes that start each request in a fresh process, such as php-fpm, classic FrankenPHP and WordPress, never call
 `reset()`. A class that implements `CanReset` behaves the same there as it did before.
@@ -193,14 +194,15 @@ service in worker mode.
 | --- | --- | --- | --- |
 | `phpnomad/mysql-integration` | 1.4.0 | `PdoConnection` | Runs `SELECT 1`. Reopens the connection with its original config if the server dropped it. Rolls back an open transaction. |
 | `phpnomad/sqlite-integration` | 1.1.0 | `Connection` | Runs `SELECT 1`. Rolls back an open transaction. Reopens the connection from the same DSN if it no longer answers. |
-| `phpnomad/safemysql-integration` | 1.2.0 | `SafeMySqlDatabaseStrategy`, `SafeMySqlCoordinatedDatabaseStrategy` | Checks the connection and any open transaction. Reconnects or rolls back as needed. Clears the query log that SafeMySQL keeps. |
+| `phpnomad/safemysql-integration` | 1.2.1 | `SafeMySqlDatabaseStrategy`, `SafeMySqlCoordinatedDatabaseStrategy` | Checks the connection and any open transaction. Reconnects or rolls back as needed. Clears the query log that SafeMySQL keeps. |
 | `phpnomad/sentry-integration` | 1.1.0 | `DsnConfiguredHub` | Pops any scope a request left pushed. Clears breadcrumbs, tags, user, extra data and contexts. Keeps the client and DSN. |
 
 Some of these need the original connection settings to reconnect:
 
 - `SafeMySqlDatabaseStrategy` reopens a dropped connection only when you construct it with the options array you gave
   SafeMySQL: `new SafeMySqlDatabaseStrategy($db, $options, $logger)`. Pass the options where your app binds the
-  strategy.
+  strategy. Version 1.2.1 reopens the connection inside the same SafeMySQL object, so every holder, including
+  `SafeMySqlAtomicOperationStrategy`, uses the new connection.
 - A `PdoConnection` built with `PdoConnection::fromPdo()` wraps a PDO that your app owns. It has no config to reopen
   with, so the next query after a drop fails with the driver's error.
 - A reopened SQLite in-memory database comes back empty. Use a file DSN for data you need to keep.

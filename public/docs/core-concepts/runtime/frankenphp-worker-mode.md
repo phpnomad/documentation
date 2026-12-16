@@ -38,9 +38,26 @@ find it.
 The package needs PHP 8.2 or later, `phpnomad/di` 2.1 or later, and a container that implements
 `PHPNomad\Di\Interfaces\Resetter`. `phpnomad/di-container` 1.2 and later implements it.
 
-```bash
-composer require phpnomad/frankenphp-integration
+The package is not on Packagist yet. Packagist registration is pending. Until it is registered, add the GitHub
+repository to the `repositories` list in your service's `composer.json`, and then require the package:
+
+```json
+{
+    "repositories": [
+        {
+            "type": "vcs",
+            "url": "https://github.com/phpnomad/frankenphp-integration"
+        }
+    ],
+    "require": {
+        "phpnomad/frankenphp-integration": "^1.0.1"
+    }
+}
 ```
+
+Run `composer update phpnomad/frankenphp-integration` to install it. Version 1.0.1 is the first version that this page
+describes. After the package is on Packagist, remove the `repositories` entry and run `composer require
+phpnomad/frankenphp-integration`.
 
 Update the packages that reset their own state at the same time, so that their connections and clients are ready for
 long-running processes. The [list of integrations that reset themselves](/core-concepts/runtime/per-request-state#integrations-that-reset-themselves)
@@ -102,7 +119,7 @@ $rest->addGlobalMiddleware('/', $container->get(RateLimitMiddleware::class));
 `FrankenPhpInitializer` must be the last initializer. The container uses the last binding for a type, so the
 pass-through `Request` and `Response` must come after any binding your app makes. An object that an earlier initializer
 builds during its own `load()` keeps whatever `Response` existed at that time, so do not resolve controllers during
-boot.
+boot. [Rules for worker mode](#rules-for-worker-mode) lists everything that the boot must avoid.
 
 The handler receives your app's own Request and Response for the current request. Most handlers only dispatch and send.
 
@@ -128,24 +145,122 @@ middleware that sets a user or a parameter on that object does not reach classes
 `PHPNomad\Http\Interfaces\Request` binding from the container instead. Keep a fallback that builds from globals when no
 binding exists, so the strategy still works in apps that do not load the integration.
 
+The same rule applies to the `Response`. PHPNomad's loader builds the REST strategy while it boots, when it registers an
+initializer's controllers. That happens before `FrankenPhpInitializer` loads. A strategy that takes `Response` in its
+constructor therefore holds your app's own Response object for the life of the worker, not the pass-through object. Every
+404, 405 and error response that the strategy writes then goes into that one object. The first request's headers come
+back on every later error response. The runner's start-up checks cannot see this, because they cannot list the objects
+the container has already built.
+
+Resolve both objects from the container when the strategy dispatches:
+
+```php
+use PHPNomad\Di\Interfaces\InstanceProvider;
+use PHPNomad\Http\Interfaces\Request;
+use PHPNomad\Http\Interfaces\Response;
+
+class RestStrategy
+{
+    public function __construct(private InstanceProvider $container)
+    {
+    }
+
+    public function dispatch(): Response
+    {
+        // Resolved per request. The pass-through objects answer for the request in progress.
+        $request = $this->container->get(Request::class);
+        $response = $this->container->get(Response::class);
+
+        // Route, run middleware and controllers, and write 404, 405 and error responses to $response.
+        return $response;
+    }
+}
+```
+
+Service Kernel v0.2.0 does this in its own `RestStrategy`. Use it as the pattern. Check any other object that the boot
+builds and that holds a Request or Response, such as a middleware or an error handler, for the same problem.
+
 ## What happens on each request
 
 For each request, `WorkerRunner` does these steps in order:
 
-1. It starts a new current Request and Response. It builds them with the two callables you gave `FrankenPhpInitializer`.
-2. It fires the package's `RequestStarted` event. The package's listener calls `Resetter::reset()`, which resets every
-   built object that implements `CanReset`.
+1. It fires the package's `RequestStarted` event. The package's listener calls `Resetter::reset()`, which resets every
+   built object that implements `CanReset`. The reset comes first, so your request factories never read the previous
+   request's state.
+2. It starts a new current Request and Response. It builds them with the two callables you gave `FrankenPhpInitializer`.
 3. It calls your handler with your app's own Request and Response for this request.
-4. It ends the request, drops the current pair, and runs `gc_collect_cycles()`.
+4. It ends the request and drops the current pair.
+5. It runs `gc_collect_cycles()`.
 
-If the handler throws, the runner logs the error through the bound `LoggerStrategy`, or through `error_log()` when no
-logger is bound. It sends a bare 500 response when no headers went out yet. Then it serves the next request. The runner
-catches errors in classic mode too, so an app that relied on a global exception handler sees those errors through
-`LoggerStrategy` instead.
+## Errors
 
-Before the first request, the runner checks the wiring. It refuses to start if `Request` or `Response` resolves to
-something other than the pass-through classes, or if no `Resetter` is bound. Either problem would let one request's
-state reach another. A wrong load order therefore fails at boot, not as a leaked header in production.
+The runner writes every failure to the PHP error log with its full stack trace. It also passes the exception to the
+bound `LoggerStrategy`, when the app binds one. The error log always gets the entry, because a bound logger does not
+always write anywhere. The `Logger` in `phpnomad/core`, for example, only broadcasts an `ItemLogged` event. An exception
+from a destructor between requests, during `gc_collect_cycles()` or when the request's objects are dropped, is reported
+the same way.
+
+What happens next depends on the mode.
+
+- **Worker mode.** The runner sends a bare 500 response when no headers went out yet. It calls your error callback, if
+  you gave one. Then it serves the next request. The worker keeps running.
+- **Single-request mode** (php-fpm, classic FrankenPHP and the CLI). The runner ends the request and then rethrows the
+  exception. PHP handles it as it does for a plain front controller. It logs the error, calls the handler that
+  `set_exception_handler()` set, sends the 500, and sets the exit status. The error log holds two entries for the
+  failure, the runner's and PHP's.
+
+In worker mode, `set_exception_handler()` does not fire until the worker script ends. To reach the same handler, pass an
+error callback as the fourth argument of `WorkerRunner`:
+
+```php
+(new WorkerRunner(
+    $container,
+    null,
+    null,
+    fn(Throwable $e) => $reporter->report($e)
+))->run($handler);
+```
+
+The second argument is the optional `WorkerSettings` and the third is the optional `RequestLoop`. Pass `null` to keep
+the defaults. The runner calls the error callback in worker mode only, after it writes the error log entry and calls the
+logger.
+
+## Start-up checks
+
+Before the first request, the runner checks the wiring that it can see. It refuses to start, and throws a
+`WorkerConfigurationException`, in these cases:
+
+- `Request`, `Response`, or an extra type that you passed to `FrankenPhpInitializer` resolves to something other than the
+  pass-through object. A later initializer that binds one of them again causes this.
+- Your concrete Request or Response implements an app interface that extends PHPNomad's `Request` or `Response`, the
+  container resolves that interface, and you did not pass it as an extra type.
+- A factory callable returns the same object on two calls. The runner calls each factory twice to find out.
+- No `Resetter` is bound.
+
+A wrong load order therefore fails at boot, not as a leaked header in production. The checks prove only that these types
+resolve to the pass-through objects now. They cannot see objects that the container built before `FrankenPhpInitializer`
+loaded, or classes that inject your concrete Request or Response class. The rules below cover those cases.
+
+## Rules for worker mode
+
+Follow these rules. If you break one, the worker shares one object across requests, and the start-up checks cannot
+always see it.
+
+1. **The two factory callables build new objects on every call.** Write `fn() => new Response()`. Never write
+   `fn() => $container->get(Response::class)`, because the container returns the same object every time.
+2. **Pass every app interface that your concrete Request or Response is bound under as an extra abstract.** If your
+   app binds its Response to both `Response` and `SendableResponse`, pass `SendableResponse` to
+   `FrankenPhpInitializer`, with a pass-through subclass that implements it. The runner detects this case when the
+   interface extends PHPNomad's `Request` or `Response`.
+3. **No class may inject your concrete Request or Response class.** The container builds one instance of the concrete
+   class and gives it to every class that asks, across all requests. Type the dependency against the interface. The
+   runner cannot detect this.
+4. **Nothing built at boot may keep the Request or Response from its constructor.** An object that the container builds
+   before `FrankenPhpInitializer` loads keeps your app's own Response for the life of the worker. A REST strategy is the
+   common case, and a middleware is another. See
+   [REST strategies take the current request from the container](#rest-strategies-take-the-current-request-from-the-container).
+   Resolve the objects from the container when you dispatch, or take them as method arguments. The runner cannot detect
+   this, because a PHPNomad container has no public way to list the objects it has built.
 
 ## Your app's Request and Response
 
@@ -224,6 +339,19 @@ many threads run it.
 - `env MAX_REQUESTS` sets how many requests one worker serves before it restarts.
 
 `auto_https off` fits hosts that end TLS in front of the container. Remove it if FrankenPHP must serve TLS itself.
+
+### Security headers in the Caddyfile
+
+If the Caddyfile and your PHP code both set a security header, every response carries it twice, as in
+`X-Frame-Options: DENY, DENY`. Set the header in Caddy with the `?` form, which fills it only when PHP did not set it:
+
+```caddyfile
+header ?X-Frame-Options DENY
+header ?X-Content-Type-Options nosniff
+```
+
+A repeated header with the same value is also what a leaked Response looks like, so do not hide the duplicate. Fix it
+here. The [leak check below](#testing-a-service-in-worker-mode) fails on a repeated header.
 
 ## Dockerfile
 
@@ -326,8 +454,125 @@ process never call `reset()`, so `CanReset` costs nothing there.
   functions and globals keep their values across requests. See
   [Static and Global State](/core-concepts/runtime/static-and-global-state).
 - **Long-lived connections.** A database connection opened at boot lives as long as the worker. The integration that
-  owns the connection checks it and reconnects through `CanReset`.
+  owns the connection checks it and reconnects through `CanReset`. See
+  [Database connections](#database-connections) below.
 - **Streams hold a thread.** A server-sent event stream keeps its worker thread busy until it closes. Size the thread
   count for it.
 - **Third-party state.** A library can keep state that PHPNomad does not see. When a leak shows up in a library, fix it
   in the integration that owns that library, as `phpnomad/sentry-integration` does for Sentry breadcrumbs.
+
+## Database connections
+
+A connection opened at boot can drop while the worker idles. The database integrations check the connection in
+`reset()` and reopen it. `phpnomad/safemysql-integration` 1.2.1 and later reopens a dropped connection inside the same
+`SafeMySQL` object, so every holder of that object sees the new connection. This includes
+`SafeMySqlAtomicOperationStrategy`, which follows the reconnect without any change.
+
+The strategy can reopen the connection only when you give it the options that you gave SafeMySQL. Pass them where your
+service binds the strategy:
+
+```php
+new SafeMySqlDatabaseStrategy($db, $options, $logger)
+```
+
+Without the options, a dropped connection stays dropped, and the next query fails. Require
+`phpnomad/safemysql-integration` `^1.2.1`. Version 1.2.0 has a dead-connection bug that 1.2.1 fixes. The
+[list of integrations that reset themselves](/core-concepts/runtime/per-request-state#integrations-that-reset-themselves)
+gives the other packages.
+
+## Testing a service in worker mode
+
+A service that passes its unit tests can still leak in worker mode, because a unit test builds a fresh app for each
+test. Test the real worker. Start the service with its worker entry file and its Caddyfile, send many requests at the
+same time, and check that each response carries only what its own request caused.
+
+### Write the leak check
+
+Interleave callers that differ in ways a leak would show. Use at least two callers with different permissions, and mix
+in the responses that the framework writes itself:
+
+- A request from caller A with its own token, and a request from caller B with a different token. Check that B never
+  sees A's identity, scope or data.
+- A request to a route that does not exist, and a request to a route with the wrong method. They give a 404 and a 405.
+- A request that makes a controller throw. It gives a 500.
+- Requests that set a header with a value unique to that request, such as `X-Request-Tag: 48213`.
+
+Send them in random order at about 8 requests at a time, over keep-alive connections, for at least 2,000 requests.
+For each response, compare the status, the body and the headers with what that one request should produce. A header
+from another request, or a body that names another caller, fails the check.
+
+The 404, 405 and 500 responses are the ones to watch. The loader builds the REST strategy at boot, and a strategy that
+kept the app's Response writes those three responses into one shared object. If the check sends only requests that
+succeed, it can pass while a leak is present.
+
+### Count the headers
+
+Count each header on each response. Every header must appear exactly once.
+
+```python
+def check_headers(response):
+    seen = {}
+    for name, value in response.getheaders():
+        seen.setdefault(name.lower(), []).append(value)
+    return [f"{name} appeared {len(values)} times"
+            for name, values in seen.items()
+            if len(values) > 1 and name not in ('set-cookie',)]
+```
+
+A repeated header with the same value is what a leaked Response looks like. The leaked object adds the same header
+again on each request that reuses it. A Caddyfile that sets a header PHP also sets gives the same symptom, so fix that
+first, as the [security headers note](#security-headers-in-the-caddyfile) describes. In a baseline run on php-fpm, you
+can allow a count of 2 for a header that the web server's own config adds. In worker mode, allow none.
+
+### Run a negative control
+
+A check that has never failed has not shown that it can see a leak. Run the same check against a worker that leaks on
+purpose, and confirm that it fails.
+
+Build one Request and one Response when the worker boots. Bind them as plain singletons, with no pass-through object
+and no reset. Serve requests without `FrankenPhpInitializer`:
+
+```php
+<?php
+// control-worker.php: keep this file outside the repository.
+
+require __DIR__ . '/../vendor/autoload.php';
+
+use App\AppInitializer;
+use PHPNomad\Core\Bootstrap\CoreInitializer;
+use PHPNomad\Di\Container\Container;
+use PHPNomad\Http\Interfaces\Request;
+use PHPNomad\Http\Interfaces\Response;
+use PHPNomad\Loader\Bootstrapper;
+
+$container = new Container();
+
+(new Bootstrapper($container, new CoreInitializer(), new AppInitializer()))->load();
+
+// One pair, built once at boot and shared by every request.
+$sharedRequest = App\Http\Request::fromGlobals();
+$sharedResponse = new App\Http\Response();
+$container->bindFactory(Request::class, fn() => $sharedRequest);
+$container->bindFactory(Response::class, fn() => $sharedResponse);
+
+$rest = $container->get(App\Rest\RestStrategy::class);
+
+while (frankenphp_handle_request(function () use ($rest): void {
+    $result = $rest->dispatch();
+    $result->setHeader('X-Frame-Options', 'DENY');
+    $result->send();
+})) {
+    gc_collect_cycles();
+}
+```
+
+Point the Caddyfile `worker` block at this file and run the same leak check with the same routes. The run must fail.
+You should see repeated headers and bodies that belong to other requests.
+
+Do not make the control by leaving out the pass-through binding. Without a binding, the REST strategy falls back to
+building a fresh Request from globals and uses its own Response. Nothing leaks, every check passes, and the control
+proves nothing. If you cannot make the control fail, the leak check cannot see a leak, so fix the check before you trust
+a pass.
+
+The package's own [smoke test](https://github.com/phpnomad/frankenphp-integration/tree/main/tests/Smoke) shows the same
+shape with a Python script. It runs a small app in real FrankenPHP, and its `negative` mode must report failures.
