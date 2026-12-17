@@ -281,6 +281,15 @@ Consider alternatives when:
 - You're writing unit tests (use dependency injection)
 - The functionality is specific to a single module
 
+## Facades in Long-Running Runtimes
+
+A facade keeps one instance of itself in a static property, and that instance holds only the container. The container
+lives as long as the PHP process, so a facade is safe in runtimes that serve many requests from one process, such as
+FrankenPHP worker mode. The PHPStan runtime-state rules in `phpnomad/phpstan-rules` exempt facades for this reason.
+
+Keep per-request data out of the facade itself. Put it in the service that the facade resolves, and make that service
+implement `CanReset`. See [Static and Global State](/core-concepts/runtime/static-and-global-state).
+
 ## Common Pitfalls to Avoid
 
 1. **Forgetting WithInstance**: Always include the `WithInstance` trait in your Facades

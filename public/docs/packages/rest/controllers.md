@@ -31,6 +31,11 @@ injected automatically.
 This makes controllers **testable and explicit**: they declare what they need, and the DI container provides it. No
 service location, no global state.
 
+The container builds a controller once and keeps it for the life of the process. That includes an injected `Response`.
+In FrankenPHP worker mode, one process serves many requests, and the platform integration binds a pass-through
+`Response` that always answers for the request in progress. Your controllers keep injecting `Response` as the examples
+below do. See [Running PHPNomad in FrankenPHP Worker Mode](/core-concepts/runtime/frankenphp-worker-mode).
+
 ## Example: Basic Controller
 
 Here’s a simple controller that lists widgets with pagination:

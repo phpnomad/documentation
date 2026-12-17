@@ -173,3 +173,20 @@ the WordPress example above.
 * Set the response headers.
 * Run interceptors if the controller has any.
 * Return the response.
+
+## Long-running runtimes
+
+Some runtimes serve many requests from one PHP process, such as FrankenPHP worker mode. The container keeps every object
+it builds for the life of that process, so your adapter must not keep one request's `Request` or `Response` in an object
+that lives longer than the request.
+
+* Build the `Request` from the platform's request data for each request, or take it from the platform.
+* If your strategy runs in an app that loads `phpnomad/frankenphp-integration`, resolve the
+  `PHPNomad\Http\Interfaces\Request` binding from the container during dispatch. Do not build a second `Request` with
+  `fromGlobals()`, because middleware changes to that second object do not reach classes that inject `Request`.
+* Keep a fallback that builds the `Request` from globals when nothing is bound, so the strategy still works in apps that
+  do not load the integration.
+
+Controllers that inject `Response` need no change. The FrankenPHP integration binds a pass-through `Response` that always
+answers for the request in progress. See
+[Running PHPNomad in FrankenPHP Worker Mode](/core-concepts/runtime/frankenphp-worker-mode).
